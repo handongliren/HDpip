@@ -1,3 +1,5 @@
+import json
+import math
 import pathlib
 
 import pytest
@@ -64,3 +66,42 @@ class TestData:
         d.open(str(data_file))
         d.load()
         assert len(calls) == 0
+
+class TestCache:
+    def test_metadata_persists_on_set_and_ttl_change(self, tmp_path, ):
+        manager = HDpip.core.data.DataManager()
+        manager.custom_setting = tmp_path / "setting.json"
+        manager.custom_language_dir = tmp_path / "language"
+        manager.init()
+        manager.cache["example"] = "1.0"
+
+        restored = HDpip.core.data.Cache()
+        restored.open(manager.custom_cache)
+        restored.load()
+        assert not restored.isExpired("example")
+        timestamp = restored.lastRefresh("example")
+
+        manager.cache.setTTL("example", math.inf)
+        restored.load()
+        assert restored.lastRefresh("example") == timestamp
+        assert not restored.isExpired("example")
+        payload = json.loads(manager.custom_cache.read_text(encoding = "utf-8"))
+        assert payload["_meta"]["example"]["ttl"] is None
+
+    def test_load_skips_bad_metadata(self, tmp_path, ):
+        cache_path = tmp_path / "cache.json"
+        cache_path.write_text(json.dumps({
+            "data": {"valid": "1.0", "invalid": "2.0"}, 
+            "_meta": {"valid": {"ts": 1, "ttl": None}, "invalid": {"ts": 1, "ttl": "bad"}}, 
+        }), encoding = "utf-8")
+        cache = HDpip.core.data.Cache()
+        cache.open(cache_path)
+        assert cache.load() == {"valid": "1.0", "invalid": "2.0"}
+        assert not cache.isExpired("valid")
+        assert cache.isExpired("invalid")
+
+    def test_read_integer_path(self, ):
+        cache = HDpip.core.data.Cache()
+        cache.data = [{"version": "1.0"}]
+        assert cache[0] == {"version": "1.0"}
+        assert cache[0, "version"] == "1.0"

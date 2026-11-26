@@ -7,7 +7,6 @@
 """
 
 from typing import *
-from typing_extensions import override
 import importlib.metadata
 import json
 import os
@@ -22,20 +21,26 @@ import threading
 import time
 import traceback
 
-if __name__ == "__main__" and __package__ is None:
-    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-    __package__ = "HDpip.gui"
+if __name__ == "__main__":
+    if __package__ is None:
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+        __package__ = "HDpip.gui"
+
+    from .. import gui
+
+    gui.upgrade._main()
+    raise SystemExit(0)
 
 import maliang.core.configs
 import maliang.core.virtual
-
-base_dir = pathlib.Path(__file__).parents[1].resolve()
+from packaging.version import InvalidVersion
+from typing_extensions import override
 
 from .. import core
-
 from . import custom, dialog
 from .custom.util import ss
-from .custom.media import bi
+
+base_dir = pathlib.Path(__file__).parents[1].resolve()
 
 current_version = core.system.getVersion()
 
@@ -59,15 +64,31 @@ def _siteMain() -> pathlib.Path:
     """
     返回已安装包的 `main.py` 路径。
 
+    :raises FileNotFoundError: 安装目录中找不到入口脚本时
     :return: 路径
     :rtype: pathlib.Path
     """
 
     try:
         distribution = importlib.metadata.distribution("hdpip")
-        return pathlib.Path(distribution.locate_file("HDpip/main.py")).resolve()
+        script = pathlib.Path(distribution.locate_file("HDpip/main.py")).resolve()
     except importlib.metadata.PackageNotFoundError:
-        return (pathlib.Path(sysconfig.get_path("purelib")) / "HDpip" / "main.py").resolve()
+        script = (pathlib.Path(sysconfig.get_path("purelib")) / "HDpip" / "main.py").resolve()
+    if not script.is_file():
+        raise FileNotFoundError(f"已安装的 HDpip 入口不存在：{script}")
+    return script
+
+def _launchInstalledBody() -> None:
+    """
+    从已安装的包启动主程序，而不是从更新副本启动。
+    """
+
+    subprocess.Popen(
+        [sys.executable, str(_siteMain())], 
+        cwd = tempfile.gettempdir(), 
+        creationflags = _creationFlags(), 
+        close_fds = True, 
+    )
 
 def _copyRoot(data_manager: core.data.DataManager = core.data.data_manager) -> pathlib.Path:
     """
@@ -97,7 +118,7 @@ def _readState(data_manager: core.data.DataManager = core.data.data_manager) -> 
     """
     读取更新状态。
 
-    文件不存在、不是合法 JSON、不是字典或缺少字段时返回 `None`。
+    文件不可读、字段不合法或目标版本不高于来源版本时返回 `None`。
 
     :param data_manager: 数据管理器
     :type data_manager: core.data.DataManager
@@ -108,24 +129,31 @@ def _readState(data_manager: core.data.DataManager = core.data.data_manager) -> 
     try:
         with open(_statePath(data_manager), "r", encoding = "utf-8") as file:
             state = json.load(file)
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if not isinstance(state, dict):
         return None
-    for key in ("from_version", "to_version", "attempts"):
-        if key not in state:
-            return None
+    from_version = state.get("from_version")
+    to_version = state.get("to_version")
+    attempts = state.get("attempts")
+    if (
+        not isinstance(from_version, str)
+        or not isinstance(to_version, str)
+        or not isinstance(attempts, int)
+        or isinstance(attempts, bool)
+        or attempts < 0
+    ):
+        return None
     try:
-        int(state["attempts"])
-        str(state["from_version"])
-        str(state["to_version"])
-    except (TypeError, ValueError):
+        if core.util.Version(to_version) <= core.util.Version(from_version):
+            return None
+    except InvalidVersion:
         return None
     return state
 
 def _writeState(state: dict[str, Any], data_manager: core.data.DataManager = core.data.data_manager) -> None:
     """
-    写入更新状态。
+    通过 `Data` 的原子替换写入更新状态。
 
     :param state: 状态字典
     :type state: dict[str, Any]
@@ -136,8 +164,10 @@ def _writeState(state: dict[str, Any], data_manager: core.data.DataManager = cor
 
     path = _statePath(data_manager)
     path.parent.mkdir(parents = True, exist_ok = True)
-    with open(path, "w", encoding = "utf-8") as file:
-        json.dump(state, file, ensure_ascii = False, indent = 4, sort_keys = True)
+    data = core.data.Data()
+    data.open(path)
+    data.data = state
+    data.save()
 
 def _writeError(message: str, data_manager: core.data.DataManager = core.data.data_manager) -> None:
     """
@@ -163,18 +193,19 @@ def _incrementAttempts(data_manager: core.data.DataManager = core.data.data_mana
 
     :param data_manager: 数据管理器
     :type data_manager: core.data.DataManager
-    :return: 递增后的次数，状态不可读时返回 `0`
+    :return: 递增后的次数，状态不可读或写入失败时返回 `0`
     :rtype: int
     """
 
     state = _readState(data_manager)
     if state is None:
         return 0
+    state["attempts"] += 1
     try:
-        state["attempts"] = int(state["attempts"]) + 1
-    except (TypeError, ValueError):
-        state["attempts"] = 1
-    _writeState(state, data_manager)
+        _writeState(state, data_manager)
+    except OSError:
+        _writeError(traceback.format_exc(), data_manager)
+        return 0
     return state["attempts"]
 
 def _fetchLatestVersion(data_manager: core.data.DataManager = core.data.data_manager) -> None:
@@ -286,14 +317,17 @@ def copyToTarget(data_manager: core.data.DataManager = core.data.data_manager) -
     from_version = str(current_version)
     to_version = str(latest_version)
     state = _readState(data_manager)
-    if state is not None and target.is_dir():
-        if str(state["from_version"]) == from_version and str(state["to_version"]) == to_version:
+    if state is not None and state["from_version"] == from_version and state["to_version"] == to_version:
+        if (target / "gui" / "upgrade.py").is_file():
             return
-    if root.exists():
-        shutil.rmtree(root)
-    root.mkdir(parents = True, exist_ok = True)
+        if target.exists():
+            shutil.rmtree(target)
+    else:
+        if root.exists():
+            shutil.rmtree(root)
+        state = {"from_version": from_version, "to_version": to_version, "attempts": 0}
     shutil.copytree(base_dir, target, ignore = shutil.ignore_patterns("__pycache__", "*.pyc"))
-    _writeState({"from_version": from_version, "to_version": to_version, "attempts": 0}, data_manager)
+    _writeState(state, data_manager)
 
 def _removeCopy(path: pathlib.Path) -> bool:
     """
@@ -359,6 +393,7 @@ def launchUpdater(silent: bool, data_manager: core.data.DataManager = core.data.
     script = root / "HDpip" / "gui" / "upgrade.py"
     if not script.is_file():
         _writeError(f"更新副本不存在：{script}", data_manager)
+        _incrementAttempts(data_manager)
         return False
     try:
         subprocess.Popen(
@@ -369,6 +404,7 @@ def launchUpdater(silent: bool, data_manager: core.data.DataManager = core.data.
         )
     except OSError:
         _writeError(traceback.format_exc(), data_manager)
+        _incrementAttempts(data_manager)
         return False
     os._exit(0)
 
@@ -384,7 +420,26 @@ def pipCommand(to_version: str) -> list[str]:
 
     return [sys.executable, "-m", "pip", "install", "--upgrade", f"hdpip=={to_version}"]
 
-def _notifyThenInstall(data_manager: core.data.DataManager = core.data.data_manager) -> None:
+def _showUpdateError(message_key: str, data_manager: core.data.DataManager, ) -> None:
+    """
+    按语言键显示更新失败提示，弹窗出错时写入更新日志。
+
+    :param message_key: `upgrade` 下的提示键
+    :param data_manager: 数据管理器
+    """
+
+    try:
+        dialog.DialogTk(
+            size = ss((600, 320)), 
+            title = data_manager.language["upgrade", "title"], 
+            text = data_manager.language["upgrade", message_key], 
+            button = [{"text": data_manager.language["upgrade", "know_button"], "theme": "primary"}], 
+            theme = "danger", 
+        ).mainloop()
+    except Exception:
+        _writeError(traceback.format_exc(), data_manager)
+
+def _notifyThenInstall(data_manager: core.data.DataManager = core.data.data_manager, ) -> None:
     """
     显示通知框，短暂延时后自动启动更新进程。
 
@@ -405,7 +460,8 @@ def _notifyThenInstall(data_manager: core.data.DataManager = core.data.data_mana
     )
     window.after(2500, window.destroy)
     window.mainloop()
-    launchUpdater(False, data_manager)
+    if not launchUpdater(False, data_manager):
+        _showUpdateError("install_failed", data_manager)
 
 def checkAndUpdate(data_manager: core.data.DataManager = core.data.data_manager) -> None:
     """
@@ -428,39 +484,34 @@ def checkAndUpdate(data_manager: core.data.DataManager = core.data.data_manager)
     if mode not in ("notify", "notify&install", "silent"):
         mode = "notify"
     state = _readState(data_manager)
-    attempts = int(state["attempts"]) if state is not None else 0
-    auto_mode = mode in ("notify&install", "silent")
-    degrade = auto_mode and attempts >= 3
-    force = degrade
-    if degrade:
-        mode = "notify"
-    pending = False
-    if state is not None and auto_mode and attempts > 0:
-        try:
-            pending = core.util.Version(str(current_version)) == core.util.Version(str(state["from_version"])) and core.util.Version(str(current_version)) < core.util.Version(str(state["to_version"]))
-        except Exception:
-            pending = False
+    pending = (
+        mode in ("notify&install", "silent")
+        and state is not None
+        and state["attempts"] > 0
+        and current_version == core.util.Version(state["from_version"])
+    )
     now = time.time()
     try:
         last_check = float(upgrade.get("last_check", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         last_check = 0
-    if not force and not pending and now - last_check < _intervalSeconds(upgrade.get("interval", "daily")):
+    if not pending and now - last_check < _intervalSeconds(upgrade.get("interval", "daily")):
         return
     latest = _ensureLatestVersion(10.0, data_manager)
     if latest is None:
         return
     upgrade["last_check"] = now
+    if pending and state["attempts"] >= 3 and latest == core.util.Version(state["to_version"]):
+        mode = upgrade["mode"] = "notify"
     setting.save()
     if latest <= current_version:
         return
-    if degrade:
-        upgrade["mode"] = "notify"
-        setting.save()
     try:
         copyToTarget(data_manager)
-    except Exception:
+    except OSError:
         _writeError(traceback.format_exc(), data_manager)
+        if mode != "silent":
+            _showUpdateError("install_failed", data_manager)
         return
     if mode == "silent":
         launchUpdater(True, data_manager)
@@ -551,16 +602,7 @@ class ConfirmCanvas(custom.containers.Canvas):
         弹窗提示更新启动失败。
         """
 
-        try:
-            dialog.DialogTk(
-                size = ss((600, 320)), 
-                title = self.data_manager.language["upgrade", "title"], 
-                text = self.data_manager.language["upgrade", "state_error"], 
-                button = [{"text": self.data_manager.language["upgrade", "know_button"], "theme": "primary"}], 
-                theme = "danger"
-            ).mainloop()
-        except Exception:
-            _writeError(traceback.format_exc(), self.data_manager)
+        _showUpdateError("install_failed", self.data_manager)
 
     def _install(self) -> None:
         """
@@ -684,14 +726,15 @@ class InstallCanvas(custom.containers.Canvas):
         """
 
         try:
-            subprocess.Popen(
-                [sys.executable, str(_siteMain())], 
-                cwd = tempfile.gettempdir(), 
-                creationflags = _creationFlags(), 
-                close_fds = True
-            )
+            _launchInstalledBody()
         except OSError:
             _writeError(traceback.format_exc(), self.data_manager)
+            language = self.data_manager.language["upgrade"]
+            message = language.get("restart_failed", "HDpip was updated but could not restart. Please open it manually.")
+            self.log.configure(state = "normal")
+            self.log.insert("end", f"\n[{message}]\n")
+            self.log.see("end")
+            self.log.configure(state = "disabled")
             return
         self.winfo_toplevel().destroy()
 
@@ -846,23 +889,15 @@ def runUpdater(silent: bool = False, data_manager: core.data.DataManager = core.
             message = data_manager.language["upgrade", "state_error"]
             _writeError(message, data_manager)
             if not silent:
-                try:
-                    dialog.DialogTk(
-                        size = ss((600, 320)), 
-                        title = data_manager.language["upgrade", "title"], 
-                        text = message, 
-                        button = [{"text": data_manager.language["upgrade", "know_button"], "theme": "primary"}], 
-                        theme = "danger", 
-                    ).mainloop()
-                except Exception:
-                    _writeError(traceback.format_exc(), data_manager)
+                _showUpdateError("state_error", data_manager)
             return
-        to_version = str(state["to_version"])
+        to_version = state["to_version"]
         if not silent:
             try:
                 InstallWindow(data_manager = data_manager).mainloop()
             except Exception:
-                _writeError(traceback.format_exc(), data_manager)
+                _incrementAttempts(data_manager)
+                raise
             return
         try:
             result = subprocess.run(
@@ -872,6 +907,7 @@ def runUpdater(silent: bool = False, data_manager: core.data.DataManager = core.
                 stdout = subprocess.PIPE, 
                 stderr = subprocess.STDOUT, 
                 creationflags = _creationFlags(), 
+                check = False, 
             )
         except Exception:
             _writeError(traceback.format_exc(), data_manager)
@@ -882,32 +918,21 @@ def runUpdater(silent: bool = False, data_manager: core.data.DataManager = core.
             _incrementAttempts(data_manager)
             return
         try:
-            subprocess.Popen(
-                [sys.executable, str(_siteMain())], 
-                cwd = tempfile.gettempdir(), 
-                creationflags = _creationFlags(), 
-                close_fds = True
-            )
+            _launchInstalledBody()
         except OSError:
             _writeError(traceback.format_exc(), data_manager)
     except Exception:
         _writeError(traceback.format_exc(), data_manager)
-        if not silent:
-            try:
-                dialog.DialogTk(
-                    size = ss((600, 320)), 
-                    title = data_manager.language["upgrade", "title"], 
-                    text = data_manager.language["upgrade", "state_error"], 
-                    button = [{"text": data_manager.language["upgrade", "know_button"], "theme": "primary"}], 
-                    theme = "danger", 
-                ).mainloop()
-            except Exception:
-                _writeError(traceback.format_exc(), data_manager)
+        if not silent and hasattr(data_manager, "language"):
+            _showUpdateError("install_failed", data_manager)
 
-if __name__ == "__main__":
+def _main() -> None:
+    """
+    从更新副本运行安装，或独立打开检查更新窗口。
+    """
+
     if "--updater" in sys.argv:
         runUpdater("--silent" in sys.argv)
     else:
-        core.data.data_manager.init()
         _ensureLatestVersion(0, core.data.data_manager)
         Upgrade().mainloop()

@@ -34,9 +34,9 @@ HDpip/                 # 主包
 
 顶层文件：
 
-- `setup.py` – 包配置（从 `HDpip` 模块导入版本号）
-- `dist.py` – 构建脚本，清理目录并运行 `python setup.py sdist`
-- `local_install.py` – 开发安装脚本（清除缓存、卸载旧版本、从 `dist/` 安装）
+- `pyproject.toml` – 包配置、依赖和 GUI 入口点
+- `dist.py` – 清理旧产物、生成依赖清单并构建 sdist 和 wheel
+- `local_install.py` – 使用当前 Python 的 pip 从 `dist/` 重新安装 wheel，不清理全局 pip 缓存
 - `pipgui.py` – 独立的 PyQt6 GUI（不是 HDpip 包的一部分）
 - `dev` – 空文件，启用开发模式（`HDpip.core.system.isDev()`）
 
@@ -46,7 +46,7 @@ HDpip/                 # 主包
 
 | 用途 | 命令 |
 | ---- | ---- |
-| 运行主 GUI（开发） | `python -m HDpip.main` |
+| 运行主 GUI（开发） | `python HDpip/main.py` |
 | 运行主 GUI（安装后） | `HDpip` 或 `hdpip` |
 | 运行独立的 PyQt6 GUI | `python pipgui.py` |
 | 构建分发压缩包 | `python dist.py` |
@@ -58,18 +58,20 @@ HDpip/                 # 主包
 
 ## 开发设置
 
-1. **安装依赖**（参见 `setup.py`）：
+1. **安装开发依赖**（参见 `pyproject.toml`，支持 Python 3.10 及以上）：
 
    ```bash
-   pip install "pip>=25.2" "maliang[opt]>=3.1.0" pyyaml "pipdeptree>=2.0.0"
+   python -m pip install -r requirements.txt -r requirements-dev.txt
    ```
+
+   为保持 Python 3.10 兼容，Maliang 的版本范围是 `>=3.1.0,<3.2.0`。
 
 2. **启用开发模式** – 在仓库根目录（或父目录）创建一个空的 `dev` 文件以触发仅开发行为。
 
 3. **运行 GUI**（开发期间）：
 
    ```bash
-   python -m HDpip.main
+   python HDpip/main.py
    ```
 
    或安装后：
@@ -86,12 +88,10 @@ HDpip/                 # 主包
 
 ## 构建和分发
 
-**版本单一来源：`HDpip/__init__.py` 中的 `version` 变量。** 升版本只改这一处：
+**版本单一来源是 `HDpip/info.py` 中的 `version`。** `HDpip/__init__.py` 对外导出 `HDpip.version`，`pyproject.toml` 的动态版本从这里读取。
 
-1. `pyproject.toml` 用 `dynamic = ["version"]` + `[tool.setuptools.dynamic]` 从 `HDpip.version` 自动读取（无 `setup.py`）。
-2. `dist.py` 清理构建目录并运行 `python -m build` / `setup.py sdist`。
-3. 生成的压缩包重命名为小写（`hdpip-{version}.tar.gz`）。
-4. **本地安装**（用于测试）通过 `local_install.py` 完成，它会清除 pip 缓存、卸载现有的 HDpip，并从 `dist/` 安装新构建的包。
+- `dist.py` 清理构建目录、更新 requirements 文件并调用 `python -m build --sdist --wheel --no-isolation`。
+- `local_install.py` 从 `dist/` 安装唯一的 HDpip wheel。运行前先安装依赖，建议使用虚拟环境。
 
 要构建并本地安装：
 
@@ -117,7 +117,7 @@ python local_install.py
 - **参数列表** — 每个参数末尾加逗号（包括最后一个），`self` 后也加
 - **`super().__init__`** — 单行传全部参数，不换行
 - **不写 `**kwargs`** — 显式列出所有参数，不用通配
-- **相对导入** — 必须 `try/except ImportError` 包裹，fallback 用 `sys.path` 追加 + 绝对导入
+- **相对导入** — 不使用 `ImportError` 回退。需要直接运行的包内脚本在入口处设置 `sys.path` 和 `__package__`，避免以顶层模块名重复加载包内模块。
 
 - **`widget.set(str)`** — maliang 控件改文本统一用 `widget.set()`
 - **Canvas 子画布** — 方法顺序严格：`renderLanguage` → `onLanguageChange` → `destroy` → `__init__`
@@ -159,7 +159,7 @@ python -m pytest
 
 ### 国际化
 
-- 语言文件是 JSON 字典，存储在 `HDpip/language/`（默认）和 `$PYTHONPATH/HDpip/language/`（自定义）中。`language_code_dict` 将区域代码映射到显示名称。
+- 语言文件是 JSON 字典，存储在包目录的 `HDpip/language/`（默认）和 `getDataDir() / "language"`（自定义）中。设置、缓存和更新副本也位于 `getDataDir()` 下；该目录默认是当前 Python 可执行文件旁的 `HDpip/`。
 
 ### 仅开发行为
 
@@ -172,9 +172,9 @@ python -m pytest
 ## CHANGELOG 约定
 
 - **倒序**：最新版本条目在最上方。
-- 版本标题（`## 🔖 \`0.0.5.post1\``）必须与 `HDpip/__init__.py` 的 `version` **完全一致**（含 post 后缀）。
+- 更新日志的版本标题必须与 `HDpip/info.py` 中的 `version` **完全一致**（含 post 后缀），例如 `0.0.5.post1`。
 - 条目结构：发布日期 → 提示块 → 7 色分类（🟢Added / 🔴Removed / 🟡Changed / 🔵Optimized / 🟣Fixed / 🟠Deprecated / 🟤Refactored），每条英文 + 中文对照。
-- `.github/workflows/sync-changelog.yml` 在 release `published`（正式/预览版发布）后自动把对应条目写入 release body；draft 阶段需手动 `workflow_dispatch`。
+- `.github/workflows/release.yml` 在推送版本标签时按完整版本号提取对应条目，生成双语 SHA256 校验表，先上传产物到草稿，再发布到 PyPI 和 GitHub Releases。
 
 ## 注意事项
 

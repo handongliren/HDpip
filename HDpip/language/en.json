@@ -43,6 +43,7 @@
         "notify_tip": "A new version {latest_version} is available.\nCurrent version: {current_version}.\nThe update will start automatically.",
         "degrade_tip": "Automatic upgrade failed {attempts} times. Manual confirmation is required now.",
         "install_failed": "Installation failed. Please check the log.",
+        "restart_failed": "HDpip was updated but could not restart. Please open it manually.",
         "state_error": "The update state file is missing or corrupted.",
         "latest_tip": "You are using the latest version {current_version}.",
         "check_failed": "Failed to check for updates. Please try again later.\nCurrent version: {current_version}"

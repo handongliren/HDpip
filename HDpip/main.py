@@ -33,10 +33,8 @@ def needWelcome(data_manager: core.data.DataManager = core.data.data_manager) ->
 
     if not data_manager.isInited():
         return True
-    else:
-        data_manager.init()
-        if not data_manager.setting["license"]:
-            return True
+    data_manager.init()
+    return not data_manager.setting["license"]
 
 @gui.error_catcher.catch
 def main(data_manager: core.data.DataManager = core.data.data_manager) -> None:
@@ -55,7 +53,7 @@ def main(data_manager: core.data.DataManager = core.data.data_manager) -> None:
         return
     gui.upgrade.checkAndUpdate(data_manager)
     maliang.theme.set_color_mode(data_manager.setting["theme"])
-    gui.main.Main().mainloop()
+    gui.main.Main(data_manager = data_manager).mainloop()
 
 if __name__ == "__main__":
     main()

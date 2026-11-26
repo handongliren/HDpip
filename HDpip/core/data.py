@@ -483,8 +483,8 @@ class Cache(Data):
     `save` 和 `load` 持久化 `_meta`，文件结构为 `{"data": ..., "_meta": {...}}`，
     `math.inf` 序列化为 `null`，读回时恢复为 `math.inf`。旧格式裸数据加载后 `_meta` 为空。
 
-    TTL 和刷新只对单键 `str | int` 生效。
-    路径读取（`tuple | list` key）先对顶层 key 调用 `get()`，触发顶层过期判断和刷新，
+    TTL 和刷新只对字符串键生效，整数索引沿用 `Data` 的原始访问。
+    路径读取（`tuple | list` key）先对字符串顶层 key 调用 `get()`，触发顶层过期判断和刷新，
     再从刷新后的数据按剩余路径索引；顶层刷新失败时退化为 `Data` 原始路径访问，可能返回过期数据。
     路径写入不更新单键的 `_meta`，子键修改不代表容器被重新获取。
 
@@ -796,11 +796,12 @@ class Cache(Data):
             if func is not None:
                 self.refresh(key)
 
-    def __getitem__(self, key: str | int | tuple | list):
+    @override
+    def __getitem__(self, key: str | int | tuple | list, ):
         """
         访问数据。
 
-        单键自动判过期并刷新；路径读取先对顶层 key 调用 `get()` 触发刷新，
+        字符串键自动判过期并刷新；路径读取先对字符串顶层 key 调用 `get()` 触发刷新，
         再从刷新后的数据按剩余路径索引。顶层刷新失败时退化为 `Data` 原始路径访问。
 
         :param key: 键，可以是字符串、整数，或由它们组成的路径
@@ -808,16 +809,18 @@ class Cache(Data):
         :return: 对应的值
         """
 
-        if isinstance(key, str | int):
+        if isinstance(key, str):
             value = self.get(key)
             self.notifyEvent("__getitem__", {"key": key, "value": value})
             return value
 
+        if not isinstance(key, (tuple, list)):
+            return super().__getitem__(key)
         if not key:
             raise ValueError("键不能为空。")
 
         top = key[0]
-        if not isinstance(top, str | int):
+        if not isinstance(top, str):
             return super().__getitem__(key)
 
         try:
@@ -831,12 +834,13 @@ class Cache(Data):
         self.notifyEvent("__getitem__", {"key": key, "value": result})
         return result
 
-    def __setitem__(self, key: str | int | tuple | list, value: Any):
+    @override
+    def __setitem__(self, key: str | int | tuple | list, value: Any, ):
         """
         设置数据。
 
-        单键更新自身元数据；路径写入不更新单键的 `_meta`，
-        因为子键修改不代表容器被重新获取。
+        字符串键在通知观察者前更新元数据，赋值失败时恢复原元数据。
+        整数索引和路径写入不更新 `_meta`，子键修改不代表容器被重新获取。
 
         :param key: 键，可以是字符串、整数，或由它们组成的路径
         :type key: str | int | tuple | list
@@ -844,11 +848,20 @@ class Cache(Data):
         :type value: Any
         """
 
-        super().__setitem__(key, value)
-        if isinstance(key, str | int):
-            top = str(key)
-            _, ttl = self._resolve(top)
-            self._meta[top] = {"ts": time.time(), "ttl": ttl}
+        if not isinstance(key, str):
+            super().__setitem__(key, value)
+            return
+        old_meta = self._meta.get(key)
+        _, ttl = self._resolve(key)
+        self._meta[key] = {"ts": time.time(), "ttl": ttl}
+        try:
+            super().__setitem__(key, value)
+        except Exception:
+            if old_meta is None:
+                self._meta.pop(key, None)
+            else:
+                self._meta[key] = old_meta
+            raise
 
     def clear(self, key: str | re.Pattern | None = None) -> None:
         """
@@ -915,11 +928,12 @@ class Cache(Data):
 
         新格式为 `{"data": ..., "_meta": {...}}`，旧格式为裸数据。
         旧格式加载后 `_meta` 为空，所有 key 视为过期，下次访问会刷新。
-        `_meta` 中 `null` 的 TTL 恢复为 `math.inf`。
+        `_meta` 中 `null` 的 TTL 恢复为 `math.inf`，损坏的元数据条目跳过。
 
         :raises FileNotFoundError: 绑定的文件不存在时
         :raises PermissionError: 没有读取权限时
         :raises json.JSONDecodeError: 文件内容不是合法 JSON 时
+        :raises ValueError: 缓存数据不是字典或列表时
         :return: 数据
         :rtype: list | dict
         """
@@ -927,25 +941,26 @@ class Cache(Data):
         with open(**self.file, mode = "r") as f:
             payload = json.load(f)
         if isinstance(payload, dict) and "data" in payload and "_meta" in payload:
-            self.data = payload["data"]
-            meta = payload["_meta"]
-            if isinstance(meta, dict):
-                self._meta = {}
-                for k, v in meta.items():
-                    if not isinstance(v, dict):
-                        continue
-                    try:
-                        ts = float(v.get("ts", 0))
-                    except (TypeError, ValueError):
-                        continue
-                    ttl_value = v.get("ttl")
-                    ttl = math.inf if ttl_value is None else float(ttl_value)
-                    self._meta[str(k)] = {"ts": ts, "ttl": ttl}
-            else:
-                self._meta = {}
+            data = payload["data"]
+            meta = payload["_meta"] if isinstance(payload["_meta"], dict) else {}
         else:
-            self.data = payload
-            self._meta = {}
+            data, meta = payload, {}
+        if not isinstance(data, (list, dict)):
+            raise ValueError("缓存数据必须是字典或列表。")
+
+        self.data = data
+        self._meta = {}
+        for key, entry in meta.items():
+            if not isinstance(entry, dict):
+                continue
+            try:
+                ts = float(entry["ts"])
+                ttl_value = entry["ttl"]
+                ttl = math.inf if ttl_value is None else float(ttl_value)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(ts) and not math.isnan(ttl):
+                self._meta[key] = {"ts": ts, "ttl": ttl}
         self._iterator = None
         self.notifyEvent("load", {"data": self.data})
         return self.data
@@ -1054,7 +1069,7 @@ class DataManager():
         :type event_data: dict
         """
 
-        if event_type in ("refresh", "clear", "__setitem__", "__delitem__"):
+        if event_type in ("refresh", "clear", "ttl", "__setitem__", "__delitem__"):
             try:
                 self.cache.save()
             except OSError:
@@ -1152,7 +1167,7 @@ class DataManager():
             if self.custom_cache.is_file():
                 try:
                     self.cache.load()
-                except (OSError, json.JSONDecodeError):
+                except (OSError, ValueError):
                     self.cache.data = {}
                     self.cache._meta = {}
             else:

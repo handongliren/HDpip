@@ -43,6 +43,7 @@
         "notify_tip": "发现新版本{latest_version}，\n当前版本{current_version}，\n即将自动升级。", 
         "degrade_tip": "自动升级已失败{attempts}次，已改为手动确认。", 
         "install_failed": "安装失败，请查看日志。",
+        "restart_failed": "HDpip 已更新，但未能重启。请手动打开。",
         "state_error": "更新状态文件缺失或损坏，无法继续更新。",
         "latest_tip": "当前已是最新版本{current_version}",
         "check_failed": "检查更新失败，请稍后重试。\n当前版本{current_version}"

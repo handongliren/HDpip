@@ -1,15 +1,25 @@
-import os
-import warnings
+"""将 dist 中构建的 HDpip wheel 安装到当前 Python 环境。"""
 
-warnings.filterwarnings("ignore", message = "Setuptools is replacing distutils")
-warnings.filterwarnings("ignore", message = "No matching packages")
+import pathlib
+import subprocess
+import sys
 
-from HDpip.core import pip_api
+base_dir = pathlib.Path(__file__).resolve().parent
 
-os.system("pip cache purge")
-pip_api.uninstall("HDpip")
+def main() -> int:
+    """
+    安装唯一的本地 wheel，并返回 pip 的退出码。
+    """
 
-#for dep in setup.install_requires:
-#    pip.install(dep)
+    wheels = sorted((base_dir / "dist").glob("hdpip-*.whl"))
+    if len(wheels) != 1:
+        print("dist 中应有且仅有一个 HDpip wheel，请先运行 python dist.py。", file = sys.stderr)
+        return 1
+    result = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall", str(wheels[0])], 
+        check = False, 
+    )
+    return result.returncode
 
-pip_api.install("--no-build-isolation --no-index --find-links=dist HDpip")
+if __name__ == "__main__":
+    raise SystemExit(main())

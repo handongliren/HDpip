@@ -433,7 +433,7 @@ def _showUpdateError(message_key: str, data_manager: core.data.DataManager, ) ->
             size = ss((600, 320)), 
             title = data_manager.language["upgrade", "title"], 
             text = data_manager.language["upgrade", message_key], 
-            button = [{"text": data_manager.language["upgrade", "know_button"], "theme": "primary"}], 
+            button = [{"text": data_manager.language["upgrade", "know_button"]}], 
             theme = "danger", 
         ).mainloop()
     except Exception:
@@ -455,7 +455,7 @@ def _notifyThenInstall(data_manager: core.data.DataManager = core.data.data_mana
             current_version = current_version, 
             latest_version = latest_text
         ), 
-        button = [{"text": data_manager.language["upgrade", "know_button"], "theme": "primary"}], 
+        button = [{"text": data_manager.language["upgrade", "know_button"]}], 
         theme = "primary"
     )
     window.after(2500, window.destroy)
@@ -640,10 +640,10 @@ class ConfirmCanvas(custom.containers.Canvas):
         super().__init__(master, expand = "xy", auto_zoom = True, auto_update = True, data_manager = data_manager)
 
         self.tip = maliang.Text(self, ss((300, 75)), None, anchor = "center", justify = "center", fontsize = ss(30))
-        self.note_button = custom.widgets.Button(self, ss((300, 200)), ss((300, 50)), anchor = "center", theme = "outline-primary", command = self._cancel)
-        self.confirm_button = custom.widgets.Button(self, ss((150, 275)), ss((200, 50)), anchor = "center", theme = "primary", command = self._install)
-        self.delay_next_button = custom.widgets.Button(self, ss((450, 275)), ss((200, 50)), anchor = "center", theme = "outline-warning", command = self._delayNext)
-        self.delay_week_button = custom.widgets.Button(self, ss((300, 350)), ss((300, 50)), anchor = "center", theme = "outline-danger", command = self._delayWeek)
+        self.note_button = custom.widgets.Button(self, ss((300, 200)), ss((300, 50)), anchor = "center", theme = self.theme if hasattr(self, "theme") else "primary", command = self._cancel)
+        self.confirm_button = custom.widgets.Button(self, ss((150, 275)), ss((200, 50)), anchor = "center", theme = self.theme if hasattr(self, "theme") else "primary", command = self._install)
+        self.delay_next_button = custom.widgets.Button(self, ss((450, 275)), ss((200, 50)), anchor = "center", theme = self.theme if hasattr(self, "theme") else "primary", command = self._delayNext)
+        self.delay_week_button = custom.widgets.Button(self, ss((300, 350)), ss((300, 50)), anchor = "center", theme = self.theme if hasattr(self, "theme") else "primary", command = self._delayWeek)
 
         self.renderLanguage()
 

@@ -14,14 +14,14 @@ HDpip 是一个基于 maliang UI 框架（tkinter 基础）的图形化 pip 包�
 HDpip/                 # 主包
 ├── core/              # 核心逻辑
 │   ├── util.py        # HDpipError, unfinished, Version, multipleSpilt
-│   ├── system.py      # shell, shellDecode, getBaseDir, getPythonPath,
-│   │                  #   get*Version, getSystemVersion, openInExplorer, isDev
-│   ├── data.py        # Data, DataManager, isBelongedToHDpip
+│   ├── system.py      # shell、路径与版本查询、getDataDir、isBelongedToHDpip
+│   ├── data.py        # Data、Cache、DataManager
 │   ├── pip_api.py     # Pip 命令包装器和包操作
 │   └── __init__.py    # 导出 data/pip_api/system/util 子模块
 ├── gui/               # 基于 Maliang 的 GUI 组件
-│   ├── base.py        # Button(主题), ScrolledText, RoundedRectangle, Line,
-│   │                  #   WindowFadeIn/Out, smartScale/ss, getDpi/pxToPt/ptToPx
+│   ├── custom/        # 容器、主题按钮、文本、形状、动画及缩放工具
+│   ├── main.py        # Main 窗口和各功能画布
+│   ├── upgrade.py     # 检查更新、更新副本和安装窗口
 │   ├── welcome.py     # 欢迎/向导窗口（Canvas 序列）
 │   ├── dialog.py      # DialogCanvas / DialogToplevel / DialogTk
 │   ├── error_dialog.py # 错误捕捉对话框
@@ -29,7 +29,7 @@ HDpip/                 # 主包
 ├── setting/           # 默认 JSON 设置（global.json, auto.*.json）
 ├── language/          # i18n JSON 文件
 ├── assets/             # 图片/图标
-└── main.py            # 入口点（AboutCanvas, ControlCanvas, Main）
+└── main.py            # 应用入口，负责欢迎流程、更新检查和启动主窗口
 ```
 
 顶层文件：
@@ -152,7 +152,8 @@ python -m pytest
 
 ### GUI 框架
 
-- 基于 **maliang**（tkinter 基础）。`gui.base` 提供 Bootstrap 风格 `Button`（`theme` 参数）、`ScrolledText`、`RoundedRectangle`、`WindowFadeIn`/`WindowFadeOut`。
+- 基于 **maliang**（tkinter 基础）。`gui/custom/` 提供 Bootstrap 风格 `Button`、`ScrolledText`、`RoundedRectangle` 和窗口淡入淡出动画。
+- **对话框按钮**：`DialogCanvas`、`DialogTk` 和 `DialogToplevel` 的按钮未指定 `theme` 时沿用对话框主色（对话框默认 `primary`）。可以在单个按钮的配置中显式指定配色，例如 `{"text": "取消", "theme": "outline-secondary"}`。不要把 Maliang 的 `Canvas.theme()` 当成 Bootstrap 配色值。
 - **表格控件**：直接用 `maliang.table.TkTable`（tksheet），不封装。`headers()`/`insert_row()`/`set_column_widths()`/`get_selected_rows()` 等原生 API。
 - **智能缩放**：`smartScale(value)` / `ss(value)` 按屏幕分辨率缩放 pos/size/fontsize/height/width。
 - 欢迎流程（`gui.welcome.Welcome`）在首次启动或未接受许可证时运行。
@@ -182,7 +183,7 @@ python -m pytest
 - `HDpip.core.util.HDpipError` 用于内部错误；`unfinished()` 为未实现功能抛错。
 - `core/base.py` 已删除，`_BaseProxy` 兼容代理也已移除，直接从 `core.util` / `core.system` / `core.data` 导入。
 - 表格控件直接使用 `maliang.table.TkTable`（tksheet），不使用 ttk.Treeview。
-- 所有 UI 尺寸（pos/size/fontsize/height/width）必须用 `ss()` 缩放，在 `gui.base` 中已定义 `ss = smartScale`。
+- 所有 UI 尺寸（pos/size/fontsize/height/width）必须用 `ss()` 缩放；`gui/custom/util.py` 中定义了 `ss = smartScale`。
 - 分隔线用 `create_line` 画在对应子 canvas 上（被 widget 遮挡的部分画在子 canvas 自身，无遮挡的留在父 canvas）。
 - **不要在没有明确要求时运行 pytest。**
 - 镜像源定义在 `HDpip/setting/auto.*.json` 中，运行时可选。

@@ -62,7 +62,7 @@ class DialogCanvas(maliang.Canvas):
         :type title: str | None
         :param text: 文本
         :type text: str
-        :param button: 按钮组
+        :param button: 按钮组；按钮未指定 `theme` 时沿用对话框主色
         :type button: list[dict[str, str | Callable[[], Any]]]
         :param theme: 主题
         :type theme: Literal["info", "primary", "danger", "warning", "success"]
@@ -100,15 +100,12 @@ class DialogCanvas(maliang.Canvas):
         self.button_canvas.place(x = (size[0] - buttons_width) / 2, y = size[1] - button_height + margin / 4, anchor = "nw", width = buttons_width, height = button_height - margin / 2)
 
         self.button_list: list[custom.widgets.Button] = []
-        for i in range(0, len(button)):
-            button[i].setdefault("theme", theme)
-            cmd = closeCommand if closeCommand else self.closeCommand
-            button[i].setdefault("command", cmd)
-
-            self.button_list.append(
-                custom.widgets.Button(self.button_canvas, [i * (button_width + margin), (button_height - margin / 2) / 2], [button_width, button_height - margin], anchor = "w", text = button[i]["text"], theme = button[i]["theme"])
-            )
-            self.button_list[i].bind("<Button-1>", button[i]["command"])
+        default_command = closeCommand or self.closeCommand
+        for i, options in enumerate(button):
+            button_position = (i * (button_width + margin), (button_height - margin / 2) / 2)
+            control = custom.widgets.Button(self.button_canvas, button_position, (button_width, button_height - margin), anchor = "w", text = options["text"], theme = options.get("theme", theme))
+            control.bind("<Button-1>", options.get("command", default_command))
+            self.button_list.append(control)
 
 class DialogToplevel(maliang.Toplevel):
     """
@@ -143,7 +140,7 @@ class DialogToplevel(maliang.Toplevel):
         :type title: str | None
         :param text: 文本
         :type text: str
-        :param button: 按钮组
+        :param button: 按钮组；按钮未指定 `theme` 时沿用对话框主色
         :type button: list[dict[str, str | Callable[[], Any]]]
         :param theme: 主题
         :type theme: Literal["info", "primary", "danger", "warning", "success"]
@@ -159,8 +156,6 @@ class DialogToplevel(maliang.Toplevel):
         elif isinstance(position, tuple[int, int]):
             self.geometry(position = position)
 
-        for i in button:
-            i.setdefault("command", self.closeCommand)
         self.dialog_canvas = DialogCanvas(self, (0, 0), size, outline = False, title = title, text = text, button = button, theme = theme, closeCommand = self.closeCommand)
 
 class DialogTk(maliang.Tk):
@@ -193,7 +188,7 @@ class DialogTk(maliang.Tk):
         :type title: str | None
         :param text: 文本
         :type text: str
-        :param button: 按钮组
+        :param button: 按钮组；按钮未指定 `theme` 时沿用对话框主色
         :type button: list[dict[str, str | Callable[[], Any]]]
         :param theme: 主题
         :type theme: Literal["info", "primary", "danger", "warning", "success"]
@@ -209,6 +204,4 @@ class DialogTk(maliang.Tk):
         elif isinstance(position, tuple[int, int]):
             self.geometry(position = position)
 
-        for i in button:
-            i.setdefault("command", self.closeCommand)
         self.dialog_canvas = DialogCanvas(self, (0, 0), size, outline = False, title = title, text = text, button = button, theme = theme, closeCommand = self.closeCommand)

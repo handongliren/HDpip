@@ -17,6 +17,7 @@ HDpip/                 # 主包
 │   ├── system.py      # shell、路径与版本查询、getDataDir、isBelongedToHDpip
 │   ├── data.py        # Data、Cache、DataManager
 │   ├── pip_api.py     # Pip 命令包装器和包操作
+│   ├── pyi.py         # 从 Python 源码生成类型存根
 │   └── __init__.py    # 导出 data/pip_api/system/util 子模块
 ├── gui/               # 基于 Maliang 的 GUI 组件
 │   ├── custom/        # 容器、主题按钮、文本、形状、动画及缩放工具
@@ -36,9 +37,17 @@ HDpip/                 # 主包
 
 - `pyproject.toml` – 包配置、依赖和 GUI 入口点
 - `dist.py` – 清理旧产物、生成依赖清单并构建 sdist 和 wheel
-- `local_install.py` – 使用当前 Python 的 pip 从 `dist/` 重新安装 wheel，不清理全局 pip 缓存
-- `pipgui.py` – 独立的 PyQt6 GUI（不是 HDpip 包的一部分）
+- `local_install.py` – 使用当前 Python 的 pip 从 `dist/` 重新安装唯一 wheel；会替换当前环境的 HDpip，建议使用虚拟环境
+- `build_mkdocs.py` – 清除并重建本地双语文档；需要 `GH_TOKEN` 或 `GitHub Pages.token`，只构建、不发布
+- `clean_pycache.py` / `clean_whitespace.py` – 清理 Python 缓存 / 批量改写 Python 源码空白；后者运行后需检查 diff
+- `coverage_upload.py` – 旧的本地测试和 Codecov 上传脚本；测试失败后仍可能上传已有报告，且 HTTP 回退可能把令牌打印到日志。使用 CI 的官方 Codecov Action，不用该脚本处理真实令牌
+- `bi.py` – Bootstrap Icons 本地管理 CLI：`python bi.py {copy,delete,search} 图标名`；依赖本机资源路径，copy/delete 会修改包资源，search 会打开浏览器
+- `gh_alerts.py` – MkDocs 自定义 Markdown 扩展，由 MkDocs 配置加载，不是独立站点构建命令
+- `pipgui.py` – 独立 PyQt6 GUI（不是 HDpip 包的一部分）
+- `fork.py` – `ForkCanvas` 示例模块，无命令行入口
 - `dev` – 空文件，启用开发模式（`HDpip.core.system.isDev()`）
+
+`clean_pycache.py`、旧 Pylint 包装脚本 `pylint.py` 和旧 Twine 发布脚本 `upload.py` 在导入时也会执行，不要用导入来检查它们。本地用 `dist.py` 构建；正式包发布由 `.github/workflows/release.yml` 负责，文档发布由 `.github/workflows/github-pages.yml` 负责。
 
 **注意：** 包 README (`HDpip/README.md`) 用于 PyPI 分发，与仓库级别的 README 是分开的。
 
@@ -46,11 +55,12 @@ HDpip/                 # 主包
 
 | 用途 | 命令 |
 | ---- | ---- |
-| 运行主 GUI（开发） | `python HDpip/main.py` |
+| 运行主 GUI（开发） | `python HDpip/main.py` 或 `python -m HDpip.main` |
 | 运行主 GUI（安装后） | `HDpip` 或 `hdpip` |
 | 运行独立的 PyQt6 GUI | `python pipgui.py` |
-| 构建分发压缩包 | `python dist.py` |
-| 本地安装测试 | `python local_install.py` |
+| 构建分发压缩包（会清理旧产物并重写依赖清单） | `python dist.py` |
+| 本地安装测试（会强制替换当前环境 HDpip，建议虚拟环境） | `python local_install.py` |
+| 本地构建中英文文档（需要 GH_TOKEN/token 文件；不发布） | `python build_mkdocs.py` |
 | 检查 Python/pip 版本 | `python -c "from HDpip.core.system import getPythonVersion, getPipVersion; print(getPythonVersion(), getPipVersion())"` |
 | 列出已安装包 | `python -c "import HDpip.core.pip_api; print(HDpip.core.pip_api.list_())"` |
 | 打开包目录 | `python -c "from HDpip.core.system import openInExplorer; openInExplorer('HDpip')"` |

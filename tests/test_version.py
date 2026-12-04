@@ -1,4 +1,8 @@
+from unittest import TestCase
+
 import pytest
+from packaging.version import InvalidVersion
+
 import HDpip
 
 class TestVersion:
@@ -77,3 +81,36 @@ class TestVersion:
     def test_construct_from_tuple(self, ):
         v = HDpip.core.util.Version(("0", "1", "0"))
         assert str(v) == "0.1.0"
+
+class TestVersionBoundaries(TestCase):
+    def test_pep440_release_order(self, ):
+        version = HDpip.core.util.Version
+        ordered = [version(value) for value in ("1.0.dev1", "1.0a1", "1.0b1", "1.0rc1", "1.0", "1.0.post1", "1!0.1")]
+        self.assertEqual(sorted(reversed(ordered)), ordered)
+
+    def test_mixed_sequence_normalization_and_slicing(self, ):
+        version = HDpip.core.util.Version
+        self.assertEqual(version([1, "2", 3]), version("1.2.3"))
+        self.assertEqual(version((1, 2, 3))[-1], 3)
+        self.assertEqual(version("1.2.3")[:2], (1, 2))
+        with self.assertRaises(IndexError):
+            version("1.2")[2]
+
+    def test_invalid_version_text(self, ):
+        for value in ("", "invalid", "1..2"):
+            with self.subTest(value = value), self.assertRaises(InvalidVersion):
+                HDpip.core.util.Version(value)
+
+    def test_multiple_compare_operator_boundaries(self, ):
+        version = HDpip.core.util.Version("2.0")
+        for standard, expected in (
+            ("==2", True), ("!=2", False), (">2", False), ("<2", False),
+            (">=2", True), ("<=2", True), ("~=2.0.99", True), ("~=2.1", False),
+            (">=2,<3,!=2.1", True), ([">=2", "<3", "!=2.0"], False),
+        ):
+            with self.subTest(standard = standard):
+                self.assertEqual(version.multipleCompare(standard), expected)
+
+    def test_invalid_comparison_raises(self, ):
+        with self.assertRaises(InvalidVersion):
+            HDpip.core.util.Version("1.0").multipleCompare(">=not-a-version")

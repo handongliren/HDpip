@@ -9,7 +9,7 @@ pygments
 
 # git
 mkdocs-git-committers-plugin-2
-mkdocs-git-revision-date-localized-plugin
+mkdocs-git-revision-date-localized-plugin==1.5.1
 mkdocs-git-authors-plugin
 
 # mkdocs plugins
@@ -18,7 +18,7 @@ mkdocs-redirects
 mkdocs-statistics-plugin
 mkdocs-minify-plugin
 mkdocs-macros-plugin
-mkdocs-rss-plugin
+mkdocs-rss-plugin==1.19.0
 mkdocs-print-site-plugin
 mkdocs-markmap
 mkdocs_puml

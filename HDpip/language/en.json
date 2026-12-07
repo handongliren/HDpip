@@ -65,8 +65,9 @@
         "package_list": {
             "title": "Packages",
             "search": "Search",
-            "filters": ["All", "Selected", "Editable"],
-            "select_all": "Select all",
+            "filters": ["All", "Selected", "Editable", "Outdated"],
+            "checking_outdated": "Checking for updates...",
+            "outdated_failed": "Update check failed. Refresh to retry.",
             "loading": "Loading packages...",
             "load_failed": "Loading failed. Refresh to retry.",
             "empty": "No matching packages",

@@ -65,8 +65,9 @@
         "package_list": {
             "title": "包列表",
             "search": "搜索",
-            "filters": ["全部", "已选", "可编辑"],
-            "select_all": "全选",
+            "filters": ["全部", "已选", "可编辑", "可升级"],
+            "checking_outdated": "正在检查可升级的软件包...",
+            "outdated_failed": "检查升级失败，请刷新重试",
             "loading": "正在读取包列表...",
             "load_failed": "读取失败，请刷新重试",
             "empty": "没有匹配的软件包",

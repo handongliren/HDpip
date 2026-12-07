@@ -1,9 +1,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
+from threading import Event, get_ident
 from time import monotonic, sleep
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import maliang
 from typing_extensions import override
@@ -71,6 +71,22 @@ class TestListCanvas(TestCase):
     def selectedNames(self, ) -> list[str]:
         return [package["name"] for package in self.canvas.getSelectedPackages()]
 
+    def clickHeaderCheckbox(self, ) -> None:
+        """Click inside the native header checkbox, away from resize handles."""
+
+        self.root.update()
+        header = self.canvas.table.CH
+        self.assertTrue(header.winfo_ismapped())
+        for sequence in ("<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+            header.event_generate(sequence, x = 5, y = 5)
+        self.root.update()
+
+    def loadWithOutdated(self, packages: list[dict[str, str]], ) -> None:
+        """Stub separate installed and outdated results without running pip."""
+
+        self.list_packages.side_effect = lambda option = None: packages if option == "--outdated" else self.list_packages.return_value
+        self.loadCanvas()
+
     def testInitialLoadSortsRowsAndUsesBooleanCheckboxes(self, ) -> None:
         self.loadCanvas()
         rows = self.canvas.table.get_sheet_data()
@@ -82,6 +98,10 @@ class TestListCanvas(TestCase):
             [False, 5, "zulu", "5.0"],
         ])
         self.assertTrue(all(row[0] is False for row in rows))
+        self.assertFalse(hasattr(self.canvas, "select_all"))
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.assertEqual(self.canvas.table.get_header_checkboxes()[0]["state"], "normal")
+        self.assertIsNone(self.canvas.outdated_packages)
         self.list_packages.assert_called_once_with()
 
     def testMouseClickTogglesCheckboxAndSelectsPackage(self, ) -> None:
@@ -122,8 +142,8 @@ class TestListCanvas(TestCase):
         self.search("missing")
         self.assertEqual(self.visibleNames(), [])
         self.assertEqual(self.canvas.status.get(), self.manager.language["main", "package_list", "empty"])
-        self.assertFalse(self.canvas.select_all.get())
-        self.assertEqual(self.canvas.select_all.state, "disabled")
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.assertEqual(self.canvas.table.get_header_checkboxes()[0]["state"], "disabled")
 
     def testCheckedPackageSurvivesSearchAndFilter(self, ) -> None:
         self.loadCanvas()
@@ -147,10 +167,59 @@ class TestListCanvas(TestCase):
         self.search("al")
         self.canvas.selectAll(True)
         self.assertEqual(self.selectedNames(), ["Alpha_tool", "alpine", "zulu"])
-        self.assertTrue(self.canvas.select_all.get())
+        self.assertIs(self.canvas.table.headers(index = 0), True)
         self.canvas.selectAll(False)
         self.assertEqual(self.selectedNames(), ["zulu"])
-        self.assertFalse(self.canvas.select_all.get())
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+
+    def testNativeHeaderClickTogglesOnlyVisibleCheckboxes(self, ) -> None:
+        self.loadCanvas()
+        self.search("zulu")
+        self.canvas.selectAll(True)
+        self.search("al")
+        self.clickHeaderCheckbox()
+        self.assertIs(self.canvas.table.headers(index = 0), True)
+        self.assertEqual([row[0] for row in self.canvas.table.get_sheet_data()], [True, True])
+        self.assertEqual(self.selectedNames(), ["Alpha_tool", "alpine", "zulu"])
+        self.clickHeaderCheckbox()
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.assertEqual([row[0] for row in self.canvas.table.get_sheet_data()], [False, False])
+        self.assertEqual(self.selectedNames(), ["zulu"])
+
+    def testHeaderTracksIndividualCheckboxesAndSearch(self, ) -> None:
+        self.loadCanvas()
+        self.search("al")
+        self.canvas.table.MT.click_checkbox(0, 0)
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.canvas.table.MT.click_checkbox(1, 0)
+        self.assertIs(self.canvas.table.headers(index = 0), True)
+        self.canvas.table.MT.click_checkbox(1, 0)
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.search("tool")
+        self.assertIs(self.canvas.table.headers(index = 0), True)
+        self.search("missing")
+        self.clickHeaderCheckbox()
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.assertEqual(self.canvas.table.get_header_checkboxes()[0]["state"], "disabled")
+        self.assertEqual(self.selectedNames(), ["Alpha_tool"])
+        self.search("tool")
+        self.assertIs(self.canvas.table.headers(index = 0), True)
+        self.assertEqual(self.canvas.table.get_header_checkboxes()[0]["state"], "normal")
+
+    def testNativeHeaderDeselectSafelyRemovesVisibleSelectedRows(self, ) -> None:
+        self.loadCanvas()
+        self.canvas.selectAll(True)
+        self.canvas.filterPackages(1)
+        self.search("al")
+        self.assertIs(self.canvas.table.headers(index = 0), True)
+        self.clickHeaderCheckbox()
+        self.assertEqual(self.visibleNames(), [])
+        self.assertEqual(self.selectedNames(), ["2fast", "beta", "zulu"])
+        self.assertIs(self.canvas.table.headers(index = 0), False)
+        self.assertEqual(self.canvas.table.get_header_checkboxes()[0]["state"], "disabled")
+        self.search("")
+        self.assertEqual(self.visibleNames(), ["2fast", "beta", "zulu"])
+        self.assertIs(self.canvas.table.headers(index = 0), True)
 
     def testUncheckingRemovesRowFromSelectedFilter(self, ) -> None:
         self.loadCanvas()
@@ -184,6 +253,192 @@ class TestListCanvas(TestCase):
         self.canvas.jumpToLetter("#")
         self.assertEqual(self.canvas.table.get_selected_rows(), {0})
         self.assertEqual(self.visibleNames(), ["alpine"])
+
+    def testOutdatedFilterQueriesInBackgroundAndShowsInstalledVersions(self, ) -> None:
+        ui_thread = get_ident()
+        query_threads = []
+
+        def listPackages(option = None, ):
+            if option == "--outdated":
+                query_threads.append(get_ident())
+                return [
+                    {"name": "ALPHA-TOOL", "version": "2.0", "latest_version": "8.0"},
+                    {"name": "zulu", "version": "5.0", "latest_version": "9.0"},
+                    {"name": "not-installed", "version": "1.0", "latest_version": "3.0"},
+                ]
+            return self.list_packages.return_value
+
+        self.list_packages.side_effect = listPackages
+        self.loadCanvas()
+        self.canvas.filter_option.set(2, callback = True)
+        self.list_packages.assert_called_once_with()
+        self.canvas.filter_option.set(3, callback = True)
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated")])
+        self.assertEqual(len(query_threads), 1)
+        self.assertNotEqual(query_threads[0], ui_thread)
+        self.assertEqual(self.canvas.table.get_sheet_data(), [
+            [False, 1, "Alpha_tool", "2.0"],
+            [False, 2, "zulu", "5.0"],
+        ])
+
+    def testOutdatedCombinesWithSearchAndLetterJump(self, ) -> None:
+        self.loadWithOutdated([{"name": "alpha-tool"}, {"name": "zulu"}])
+        self.search("al")
+        self.canvas.filterPackages(3)
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.visibleNames(), ["Alpha_tool"])
+        self.assertTrue(self.canvas.letter_buttons["Z"].disabled)
+        self.canvas.jumpToLetter("Z")
+        self.assertEqual(self.canvas.table.get_selected_rows(), set())
+        self.canvas.jumpToLetter("A")
+        self.assertEqual(self.canvas.table.get_selected_rows(), {0})
+        self.search("")
+        self.canvas.jumpToLetter("Z")
+        self.assertEqual(self.canvas.table.get_selected_rows(), {1})
+        self.assertEqual(self.visibleNames(), ["Alpha_tool", "zulu"])
+        self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated")])
+
+    def testOutdatedReentryUsesCacheUntilPackageRefresh(self, ) -> None:
+        outdated = [{"name": "beta"}]
+        self.loadWithOutdated(outdated)
+        self.canvas.filterPackages(3)
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.visibleNames(), ["beta"])
+        self.canvas.filterPackages(0)
+        self.canvas.filterPackages(3)
+        self.assertEqual(self.visibleNames(), ["beta"])
+        self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated")])
+        outdated[:] = [{"name": "zulu"}]
+        self.canvas.refreshPackages()
+        self.waitFor(lambda: not self.canvas.loading and not self.canvas.outdated_loading)
+        self.assertEqual(self.visibleNames(), ["zulu"])
+        self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated"), call(), call("--outdated")])
+
+    def testPendingOutdatedCheckKeepsUiResponsiveAndCoalesces(self, ) -> None:
+        started = Event()
+        release = Event()
+
+        def delayedList(option = None, ):
+            if option == "--outdated":
+                started.set()
+                if not release.wait(5):
+                    raise RuntimeError("Update check was not released by the UI")
+                return [{"name": "alpha-tool"}, {"name": "beta"}]
+            return self.list_packages.return_value
+
+        self.list_packages.side_effect = delayedList
+        self.loadCanvas()
+        try:
+            self.canvas.filterPackages(3)
+            self.waitFor(started.is_set)
+            self.assertTrue(self.canvas.outdated_loading)
+            self.assertEqual(self.canvas.status.get(), self.canvas.list_language["checking_outdated"])
+            self.canvas.filterPackages(0)
+            self.search("beta")
+            self.assertEqual(self.visibleNames(), ["beta"])
+            self.canvas.filterPackages(3)
+            self.assertEqual(self.visibleNames(), [])
+            self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated")])
+        finally:
+            release.set()
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertFalse(self.canvas.outdated_failed)
+        self.assertEqual(self.visibleNames(), ["beta"])
+
+    def testBackgroundOutdatedResultPreservesOtherFilterNavigation(self, ) -> None:
+        started = Event()
+        release = Event()
+
+        def listPackages(option = None, ):
+            if option == "--outdated":
+                started.set()
+                release.wait(5)
+                return [{"name": "beta"}]
+            return self.list_packages.return_value
+
+        self.list_packages.side_effect = listPackages
+        self.loadCanvas()
+        try:
+            self.canvas.filterPackages(3)
+            self.waitFor(started.is_set)
+            self.canvas.filterPackages(0)
+            self.canvas.jumpToLetter("Z")
+            self.assertEqual(self.canvas.table.get_selected_rows(), {4})
+        finally:
+            release.set()
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.canvas.table.get_selected_rows(), {4})
+        self.assertEqual(self.visibleNames(), ["2fast", "Alpha_tool", "alpine", "beta", "zulu"])
+
+    def testOutdatedFailureHasDistinctStatusAndRefreshRetries(self, ) -> None:
+        fail_check = True
+
+        def listPackages(option = None, ):
+            if option == "--outdated":
+                if fail_check:
+                    raise RuntimeError("Update check failed")
+                return []
+            return self.list_packages.return_value
+
+        self.list_packages.side_effect = listPackages
+        self.loadCanvas()
+        self.canvas.filterPackages(3)
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.visibleNames(), [])
+        self.assertTrue(self.canvas.outdated_failed)
+        self.assertEqual(self.canvas.status.get(), self.canvas.list_language["outdated_failed"])
+        self.assertNotEqual(self.canvas.status.get(), self.canvas.list_language["empty"])
+        self.assertFalse(self.canvas.refresh_button.disabled)
+        fail_check = False
+        self.canvas.refreshPackages()
+        self.waitFor(lambda: not self.canvas.loading and not self.canvas.outdated_loading)
+        self.assertFalse(self.canvas.outdated_failed)
+        self.assertEqual(self.canvas.status.get(), self.canvas.list_language["empty"])
+        self.canvas.filterPackages(0)
+        self.canvas.filterPackages(3)
+        self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated"), call(), call("--outdated")])
+
+    def testRefreshDropsOutdatedResultFromPreviousPackageRevision(self, ) -> None:
+        stale_started = Event()
+        stale_release = Event()
+        fresh_started = Event()
+        fresh_release = Event()
+
+        def listPackages(option = None, ):
+            if option != "--outdated":
+                return self.list_packages.return_value
+            if not stale_started.is_set():
+                stale_started.set()
+                stale_release.wait(5)
+                return [{"name": "beta"}]
+            fresh_started.set()
+            fresh_release.wait(5)
+            return [{"name": "zulu"}]
+
+        self.list_packages.side_effect = listPackages
+        self.loadCanvas()
+        revision = self.canvas.package_revision
+        try:
+            self.canvas.filterPackages(3)
+            self.waitFor(stale_started.is_set)
+            self.list_packages.return_value = [{"name": "beta", "version": "9.0"}, {"name": "zulu", "version": "6.0"}]
+            self.canvas.refreshPackages()
+            self.waitFor(lambda: not self.canvas.loading)
+            self.assertGreater(self.canvas.package_revision, revision)
+            self.assertIsNone(self.canvas.outdated_packages)
+            self.assertFalse(fresh_started.is_set())
+            stale_release.set()
+            self.waitFor(fresh_started.is_set)
+            self.assertTrue(self.canvas.outdated_loading)
+            self.assertIsNone(self.canvas.outdated_packages)
+            self.assertEqual(self.visibleNames(), [])
+        finally:
+            stale_release.set()
+            fresh_release.set()
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.canvas.table.get_sheet_data(), [[False, 1, "zulu", "6.0"]])
+        self.assertEqual(self.list_packages.call_args_list, [call(), call("--outdated"), call(), call("--outdated")])
 
     def testInitialLoadFailureCanBeRetried(self, ) -> None:
         self.list_packages.side_effect = RuntimeError("pip list failed")
@@ -283,6 +538,37 @@ class TestListCanvas(TestCase):
         self.manager.getLanguage("en")
         self.assertEqual(errors, [])
 
+    def testDestroyCancelsOutdatedPollWhileWorkerFinishes(self, ) -> None:
+        started = Event()
+        release = Event()
+
+        def delayedList(option = None, ):
+            if option == "--outdated":
+                started.set()
+                release.wait(5)
+                return [{"name": "beta"}]
+            return self.list_packages.return_value
+
+        self.list_packages.side_effect = delayedList
+        self.loadCanvas()
+        errors = []
+        self.root.tk.createcommand("bgerror", errors.append)
+        try:
+            self.canvas.filterPackages(3)
+            self.waitFor(started.is_set)
+            poll_id = self.canvas.outdated_poll_id
+            self.assertIsNotNone(poll_id)
+            self.canvas.destroy()
+            self.assertIsNone(self.canvas.outdated_poll_id)
+            self.assertNotIn(poll_id, self.root.tk.splitlist(self.root.tk.call("after", "info")))
+        finally:
+            release.set()
+        self.waitFor(lambda: not self.canvas.outdated_results.empty())
+        elapsed = Event()
+        self.root.after(75, elapsed.set)
+        self.waitFor(elapsed.is_set)
+        self.assertEqual(errors, [])
+
     def testLanguageSwitchRetainsQueryFilterAndSelection(self, ) -> None:
         self.loadCanvas()
         self.search("al")
@@ -296,7 +582,7 @@ class TestListCanvas(TestCase):
         self.assertNotEqual(self.canvas.table.headers(), previous_headers)
         self.assertEqual(self.canvas.title.get(), language["title"])
         headers = self.canvas.table.headers()
-        self.assertEqual(headers[0].strip(), "")
+        self.assertIs(headers[0], True)
         self.assertEqual(headers[1:], language["headers"][1:])
         self.assertEqual(self.canvas.search_input.get(), "al")
         self.assertEqual(self.canvas.filter_option.get(), 2)
@@ -315,3 +601,14 @@ class TestListCanvas(TestCase):
         self.assertEqual(self.canvas.title.get(), "Custom packages")
         self.assertEqual(self.canvas.search_button.get(), "Search")
         self.assertEqual(self.visibleNames(), ["2fast", "Alpha_tool", "alpine", "beta", "zulu"])
+
+    def testLegacyThreeFilterLabelsKeepIndicesAndAppendOutdated(self, ) -> None:
+        self.manager.language.data["main"]["package_list"]["filters"] = ["Custom All", "Custom Selected", "Custom Editable"]
+        self.loadWithOutdated([{"name": "zulu"}])
+        self.assertEqual(self.canvas.filter_option.text, ("Custom All", "Custom Selected", "Custom Editable", "Outdated"))
+        self.canvas.filter_option.set(2, callback = True)
+        self.assertEqual(self.visibleNames(), ["2fast", "Alpha_tool", "beta"])
+        self.list_packages.assert_called_once_with()
+        self.canvas.filter_option.set(3, callback = True)
+        self.waitFor(lambda: not self.canvas.outdated_loading)
+        self.assertEqual(self.visibleNames(), ["zulu"])

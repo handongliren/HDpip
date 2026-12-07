@@ -200,9 +200,9 @@ class LinkCanvas(custom.containers.Canvas):
             show_vertical_grid = True, 
             show_horizontal_grid = True, 
         )
-        self.table.place(x = 0, y = ss(50), width = ss(350), height = ss(250))
+        self.table.place(x = 0, y = ss(50), width = ss(348), height = ss(250))
         self.after_idle(lambda: (
-            self.table.set_column_widths(ss([100, 250])), 
+            self.table.set_column_widths([ss(100), ss(348) - ss(100)]),
         ))
         self.table.MT.bind("<Double-Button-1>", self._openLink, add = "+")
 
@@ -219,12 +219,14 @@ class ListCanvas(custom.containers.Canvas):
         language = self.list_language
         self.title.set(language["title"])
         self.search_button.set(language["search"])
-        self.select_tip.set(language["select_all"])
-        self.table.headers([" ", *language["headers"][1:]])
+        self.table.set_header_data(language["headers"][1:], c = (1, 2, 3))
         if self.filter_option is not None:
             self.filter_option.destroy()
-        self.filter_option = maliang.OptionButton(self, ss((10, 110)), ss((330, 35)), text = tuple(language["filters"]), fontsize = ss(18), default = self.filter_index, command = self.filterPackages, align = "down")
-        self._renderStatus()
+        filters = tuple(language["filters"])
+        if len(filters) == 3:
+            filters += (self.default_list_language["filters"][3],)
+        self.filter_option = maliang.OptionButton(self, ss((10, 110)), ss((330, 35)), text = filters, fontsize = ss(18), default = self.filter_index, command = self.filterPackages, align = "down")
+        self._renderPackages()
 
     @override
     def onLanguageChange(self, event_type: str, event_data: dict[str, Any], ) -> None:
@@ -238,6 +240,9 @@ class ListCanvas(custom.containers.Canvas):
         if self.poll_id is not None:
             self.after_cancel(self.poll_id)
             self.poll_id = None
+        if self.outdated_poll_id is not None:
+            self.after_cancel(self.outdated_poll_id)
+            self.outdated_poll_id = None
         maliang.theme.remove_event(self.table.theme)
         if self.table.after_redraw_id is not None:
             self.table.after_cancel(self.table.after_redraw_id)
@@ -260,6 +265,12 @@ class ListCanvas(custom.containers.Canvas):
         self.load_failed = False
         self.poll_id = None
         self.results: queue.Queue = queue.Queue()
+        self.outdated_packages: set[str] | None = None
+        self.outdated_loading = False
+        self.outdated_failed = False
+        self.outdated_poll_id = None
+        self.outdated_results: queue.Queue = queue.Queue()
+        self.package_revision = 0
         default_language = core.data.Data()
         default_language.open(self.data_manager.default_language_dir / "en.json")
         default_language.load()
@@ -277,16 +288,16 @@ class ListCanvas(custom.containers.Canvas):
             button = custom.widgets.Button(self, ss((10 + index % 9 * 37, 160 + index // 9 * 33)), ss((34, 28)), text = letter, fontsize = ss(17), theme = "outline-secondary", command = lambda letter = letter: self.jumpToLetter(letter))
             self.letter_buttons[letter] = button
 
-        self.select_all = maliang.CheckBox(self, ss((10, 268)), length = ss(20), command = self.selectAll)
-        self.select_tip = maliang.Text(self, ss((40, 265)), None, fontsize = ss(17))
-        self.status = maliang.Text(self, ss((10, 305)), ss((330, 32)), fontsize = ss(14), wrap_length = ss(330))
-        self.table = maliang.table.TkTable(self, data = [], header = ["", "#", "", ""], total_columns = 4, show_row_index = False, show_vertical_grid = True, show_horizontal_grid = True)
-        self.table.place(x = 0, y = ss(340), width = ss(350), height = ss(460))
-        self.table.enable_bindings("single_select", "arrowkeys", "column_width_resize", menu = False)
+        self.status = maliang.Text(self, ss((10, 270)), ss((330, 32)), fontsize = ss(14), wrap_length = ss(330))
+        self.table = maliang.table.TkTable(self, data = [], header = [False, "#", "", ""], total_columns = 4, show_row_index = False, show_vertical_grid = True, show_horizontal_grid = True)
+        self.table.place(x = ss(2), y = ss(310), width = ss(346), height = ss(488))
+        self.table.enable_bindings("single_select", "column_select", "arrowkeys", "column_width_resize", menu = False)
         self.table.readonly_columns([1, 2, 3])
         self.table.checkbox_column(0, check_function = self._onCheck)
         self.table.set_options(font = (maliang.core.configs.Font.family, -ss(17), "normal"), header_font = (maliang.core.configs.Font.family, -ss(17), "bold"))
-        self.table.set_column_widths(ss([30, 38, 165, 90]))
+        self.table.set_column_widths(ss([34, 38, 165, 90]))
+        for coordinates in ((1, 0, 1, 800), (349, 0, 349, 800), (0, 799, 350, 799), (0, 50, 350, 50), (10, 152, 340, 152), (0, 309, 350, 309)):
+            self.create_line(ss(coordinates), width = ss(2), fill = custom.color.gray_500)
         self.renderLanguage()
         self.refreshPackages()
 
@@ -296,6 +307,10 @@ class ListCanvas(custom.containers.Canvas):
             text = language["loading"]
         elif self.load_failed:
             text = language["load_failed"]
+        elif self.filter_index == 3 and self.outdated_loading:
+            text = language["checking_outdated"]
+        elif self.filter_index == 3 and self.outdated_failed:
+            text = language["outdated_failed"]
         elif not self.visible_packages:
             text = language["empty"]
         else:
@@ -309,17 +324,14 @@ class ListCanvas(custom.containers.Canvas):
             if query in package["name"].casefold()
             and (self.filter_index != 1 or canonicalize_name(package["name"]) in self.selected_packages)
             and (self.filter_index != 2 or package.get("editable_project_location"))
+            and (self.filter_index != 3 or canonicalize_name(package["name"]) in (self.outdated_packages or set()))
         ]
         self.table.deselect()
         self.table.set_sheet_data([
             [canonicalize_name(package["name"]) in self.selected_packages, index, package["name"], package["version"]]
             for index, package in enumerate(self.visible_packages, 1)
         ], reset_col_positions = False, delete_options = False)
-        if not self.visible_packages and self.select_all.state != "disabled":
-            self.select_all.disable(True)
-        elif self.visible_packages and self.select_all.state == "disabled":
-            self.select_all.disable(False)
-        self.select_all.set(bool(self.visible_packages) and all(canonicalize_name(package["name"]) in self.selected_packages for package in self.visible_packages))
+        self.table.checkbox_header(0, checked = bool(self.visible_packages) and all(canonicalize_name(package["name"]) in self.selected_packages for package in self.visible_packages), state = "normal" if self.visible_packages else "disabled", check_function = self._onHeaderCheck, text = "")
         for letter, button in self.letter_buttons.items():
             present = any(
                 (package["name"][0].upper() == letter if letter != "#" else package["name"][0].upper() not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
@@ -335,6 +347,8 @@ class ListCanvas(custom.containers.Canvas):
 
     def filterPackages(self, index: int | None, ) -> None:
         self.filter_index = 0 if index is None else index
+        if self.filter_index == 3 and self.outdated_packages is None and not self.loading:
+            self._checkOutdated()
         self._renderPackages()
 
     def jumpToLetter(self, letter: str, ) -> None:
@@ -354,6 +368,9 @@ class ListCanvas(custom.containers.Canvas):
         else:
             self.selected_packages.discard(name)
         self._renderPackages()
+
+    def _onHeaderCheck(self, event: Any, ) -> None:
+        self.selectAll(event.value)
 
     def selectAll(self, selected: bool, ) -> None:
         """仅勾选或取消勾选当前搜索、筛选结果。"""
@@ -402,7 +419,47 @@ class ListCanvas(custom.containers.Canvas):
         if error is None:
             self.packages = packages
             self.selected_packages.intersection_update(canonicalize_name(package["name"]) for package in packages)
+            self.package_revision += 1
+            self.outdated_packages = None
+            self.outdated_failed = False
+            if self.filter_index == 3:
+                self._checkOutdated()
         self._renderPackages()
+
+    def _checkOutdated(self, ) -> None:
+        """仅在需要时后台查询可升级包，复用当前快照的查询结果。"""
+
+        if self.outdated_loading:
+            return
+        self.outdated_loading = True
+        self.outdated_failed = False
+        threading.Thread(target = self._loadOutdated, args = (self.package_revision,), daemon = True).start()
+        self.outdated_poll_id = self.after(50, self._pollOutdated)
+
+    def _loadOutdated(self, revision: int, ) -> None:
+        try:
+            packages = core.pip_api.list_("--outdated")
+            self.outdated_results.put((revision, {canonicalize_name(package["name"]) for package in packages}, None))
+        except Exception as error:
+            self.outdated_results.put((revision, None, error))
+
+    def _pollOutdated(self, ) -> None:
+        self.outdated_poll_id = None
+        try:
+            revision, packages, error = self.outdated_results.get_nowait()
+        except queue.Empty:
+            self.outdated_poll_id = self.after(50, self._pollOutdated)
+            return
+        self.outdated_loading = False
+        if revision != self.package_revision:
+            if self.filter_index == 3 and not self.loading:
+                self._checkOutdated()
+        else:
+            self.outdated_failed = error is not None
+            if error is None:
+                self.outdated_packages = packages
+        if self.filter_index == 3:
+            self._renderPackages()
 
 class Main(custom.containers.Tk):
     """
@@ -450,9 +507,9 @@ class Main(custom.containers.Tk):
         self.list_canvas = ListCanvas(self.base_canvas, data_manager)
         self.list_canvas.place(x = ss(350), y = 0, width = ss(350), height = ss(800))
 
-        self.base_canvas.create_line(ss((350, 0, 350, 800)), width = 2, fill = custom.color.gray_500)
-        self.base_canvas.create_line(ss((700, 0, 700, 800)), width = 2, fill = custom.color.gray_500)
-        self.base_canvas.create_line(ss((0, 540, 350, 540)), width = 2, fill = custom.color.gray_500)
+        for canvas, height in ((self.about_canvas, 150), (self.control_canvas, 240), (self.mirror_canvas, 160), (self.link_canvas, 250)):
+            canvas.create_line(ss((349, 0, 349, height)), width = ss(2), fill = custom.color.gray_500)
+        self.link_canvas.create_line(ss((0, 1, 350, 1)), width = ss(2), fill = custom.color.gray_500)
         self.base_canvas.create_line(ss((700, 400, 1200, 400)), width = 2, fill = custom.color.gray_500)
         self.renderLanguage()
 

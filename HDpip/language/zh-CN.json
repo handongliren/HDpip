@@ -61,6 +61,17 @@
         "copy_button": "复制", 
         "copy_pip_button": "复制pip参数", 
         "useful_link": "实用链接", 
-        "link_tip": "双击链接即可打开"
+        "link_tip": "双击链接即可打开",
+        "package_list": {
+            "title": "包列表",
+            "search": "搜索",
+            "filters": ["全部", "已选", "可编辑"],
+            "select_all": "全选",
+            "loading": "正在读取包列表...",
+            "load_failed": "读取失败，请刷新重试",
+            "empty": "没有匹配的软件包",
+            "summary": "显示 {visible}/{total} · 已选 {selected}",
+            "headers": ["", "#", "包名", "版本"]
+        }
     }
 }

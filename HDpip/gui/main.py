@@ -7,19 +7,24 @@
 """
 
 from typing import *
-from typing_extensions import override
 import pathlib
+import queue
+import threading
+import tkinter
+import webbrowser
 
 if __name__ == "__main__" and __package__ is None:
     import sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
     __package__ = "HDpip.gui"
 
-import webbrowser
+from typing_extensions import override
+from packaging.utils import canonicalize_name
 
-import tkinter
 import maliang.core.configs
 import maliang.core.virtual
+import maliang.table
+import maliang.theme
 
 base_dir = pathlib.Path(__file__).parents[1].resolve()
 
@@ -203,6 +208,202 @@ class LinkCanvas(custom.containers.Canvas):
 
         self.renderLanguage()
 
+class ListCanvas(custom.containers.Canvas):
+    """当前 Python 环境的软件包列表。"""
+
+    @override
+    def renderLanguage(self, ) -> None:
+        """更新文案，保留搜索、筛选和勾选状态。"""
+
+        self.list_language = self.default_list_language | self.data_manager.language["main"].get("package_list", {})
+        language = self.list_language
+        self.title.set(language["title"])
+        self.search_button.set(language["search"])
+        self.select_tip.set(language["select_all"])
+        self.table.headers([" ", *language["headers"][1:]])
+        if self.filter_option is not None:
+            self.filter_option.destroy()
+        self.filter_option = maliang.OptionButton(self, ss((10, 110)), ss((330, 35)), text = tuple(language["filters"]), fontsize = ss(18), default = self.filter_index, command = self.filterPackages, align = "down")
+        self._renderStatus()
+
+    @override
+    def onLanguageChange(self, event_type: str, event_data: dict[str, Any], ) -> None:
+        if event_type == "load":
+            self.renderLanguage()
+
+    @override
+    def destroy(self, ) -> None:
+        """停止 Tk 轮询，后台读取结束后不再访问窗口。"""
+
+        if self.poll_id is not None:
+            self.after_cancel(self.poll_id)
+            self.poll_id = None
+        maliang.theme.remove_event(self.table.theme)
+        if self.table.after_redraw_id is not None:
+            self.table.after_cancel(self.table.after_redraw_id)
+            self.table.after_redraw_id = None
+        super().destroy()
+
+    @override
+    def __init__(
+        self,
+        master: maliang.Canvas | maliang.core.virtual.Widget | maliang.Tk | maliang.Toplevel,
+        data_manager: core.data.DataManager = core.data.data_manager,
+    ) -> None:
+        super().__init__(master, expand = "xy", auto_zoom = True, auto_update = True, data_manager = data_manager, width = ss(350), height = ss(800))
+        self.packages: list[dict[str, str]] = []
+        self.visible_packages: list[dict[str, str]] = []
+        self.selected_packages: set[str] = set()
+        self.filter_index = 0
+        self.filter_option = None
+        self.loading = False
+        self.load_failed = False
+        self.poll_id = None
+        self.results: queue.Queue = queue.Queue()
+        default_language = core.data.Data()
+        default_language.open(self.data_manager.default_language_dir / "en.json")
+        default_language.load()
+        self.default_list_language = default_language["main", "package_list"]
+
+        self.create_rectangle(ss((0, 0, 350, 50)), fill = custom.color.primary, outline = "")
+        self.title = maliang.Text(self, ss((10, 0)), None, anchor = "nw", fontsize = ss(30))
+        self.title.style.set(fg = custom.color.white)
+        self.refresh_button = custom.widgets.Button(self, ss((340, 25)), ss((35, 30)), anchor = "e", theme = "outline-light", icon = bi("arrow-repeat"), fontsize = ss(20), command = self.refreshPackages)
+        self.search_input = maliang.InputBox(self, ss((10, 65)), ss((235, 35)), fontsize = ss(18))
+        self.search_input.bind("<KeyRelease>", lambda event: self.searchPackages() if self.search_input.state == "active" else None, auto_detect = False)
+        self.search_button = custom.widgets.Button(self, ss((255, 65)), ss((85, 35)), theme = "outline-primary", fontsize = ss(18), command = self.searchPackages)
+        self.letter_buttons = {}
+        for index, letter in enumerate("ABCDEFGHIJKLMNOPQRSTUVWXYZ#"):
+            button = custom.widgets.Button(self, ss((10 + index % 9 * 37, 160 + index // 9 * 33)), ss((34, 28)), text = letter, fontsize = ss(17), theme = "outline-secondary", command = lambda letter = letter: self.jumpToLetter(letter))
+            self.letter_buttons[letter] = button
+
+        self.select_all = maliang.CheckBox(self, ss((10, 268)), length = ss(20), command = self.selectAll)
+        self.select_tip = maliang.Text(self, ss((40, 265)), None, fontsize = ss(17))
+        self.status = maliang.Text(self, ss((10, 305)), ss((330, 32)), fontsize = ss(14), wrap_length = ss(330))
+        self.table = maliang.table.TkTable(self, data = [], header = ["", "#", "", ""], total_columns = 4, show_row_index = False, show_vertical_grid = True, show_horizontal_grid = True)
+        self.table.place(x = 0, y = ss(340), width = ss(350), height = ss(460))
+        self.table.enable_bindings("single_select", "arrowkeys", "column_width_resize", menu = False)
+        self.table.readonly_columns([1, 2, 3])
+        self.table.checkbox_column(0, check_function = self._onCheck)
+        self.table.set_options(font = (maliang.core.configs.Font.family, -ss(17), "normal"), header_font = (maliang.core.configs.Font.family, -ss(17), "bold"))
+        self.table.set_column_widths(ss([30, 38, 165, 90]))
+        self.renderLanguage()
+        self.refreshPackages()
+
+    def _renderStatus(self, ) -> None:
+        language = self.list_language
+        if self.loading:
+            text = language["loading"]
+        elif self.load_failed:
+            text = language["load_failed"]
+        elif not self.visible_packages:
+            text = language["empty"]
+        else:
+            text = language["summary"].format(visible = len(self.visible_packages), total = len(self.packages), selected = len(self.selected_packages))
+        self.status.set(text)
+
+    def _renderPackages(self, ) -> None:
+        query = self.search_input.get().strip().casefold()
+        self.visible_packages = [
+            package for package in self.packages
+            if query in package["name"].casefold()
+            and (self.filter_index != 1 or canonicalize_name(package["name"]) in self.selected_packages)
+            and (self.filter_index != 2 or package.get("editable_project_location"))
+        ]
+        self.table.deselect()
+        self.table.set_sheet_data([
+            [canonicalize_name(package["name"]) in self.selected_packages, index, package["name"], package["version"]]
+            for index, package in enumerate(self.visible_packages, 1)
+        ], reset_col_positions = False, delete_options = False)
+        if not self.visible_packages and self.select_all.state != "disabled":
+            self.select_all.disable(True)
+        elif self.visible_packages and self.select_all.state == "disabled":
+            self.select_all.disable(False)
+        self.select_all.set(bool(self.visible_packages) and all(canonicalize_name(package["name"]) in self.selected_packages for package in self.visible_packages))
+        for letter, button in self.letter_buttons.items():
+            present = any(
+                (package["name"][0].upper() == letter if letter != "#" else package["name"][0].upper() not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                for package in self.visible_packages
+            )
+            button.disable(not present)
+        self._renderStatus()
+
+    def searchPackages(self, ) -> None:
+        """按包名进行大小写不敏感的本地搜索。"""
+
+        self._renderPackages()
+
+    def filterPackages(self, index: int | None, ) -> None:
+        self.filter_index = 0 if index is None else index
+        self._renderPackages()
+
+    def jumpToLetter(self, letter: str, ) -> None:
+        """跳到当前结果中对应首字母的第一行，不改变筛选条件。"""
+
+        for row, package in enumerate(self.visible_packages):
+            initial = package["name"][0].upper()
+            if initial == letter or letter == "#" and initial not in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+                self.table.select_row(row)
+                self.table.see(row, 2)
+                return
+
+    def _onCheck(self, event: Any, ) -> None:
+        name = canonicalize_name(self.visible_packages[event.row]["name"])
+        if event.value:
+            self.selected_packages.add(name)
+        else:
+            self.selected_packages.discard(name)
+        self._renderPackages()
+
+    def selectAll(self, selected: bool, ) -> None:
+        """仅勾选或取消勾选当前搜索、筛选结果。"""
+
+        names = {canonicalize_name(package["name"]) for package in self.visible_packages}
+        if selected:
+            self.selected_packages.update(names)
+        else:
+            self.selected_packages.difference_update(names)
+        self._renderPackages()
+
+    def getSelectedPackages(self, ) -> list[dict[str, str]]:
+        """返回已勾选的软件包，不受当前视图筛选影响。"""
+
+        return [package for package in self.packages if canonicalize_name(package["name"]) in self.selected_packages]
+
+    def refreshPackages(self, ) -> None:
+        """后台读取当前环境的软件包，不阻塞界面。"""
+
+        if self.loading:
+            return
+        self.loading = True
+        self.load_failed = False
+        self.refresh_button.disable(True)
+        self._renderStatus()
+        threading.Thread(target = self._loadPackages, daemon = True).start()
+        self.poll_id = self.after(50, self._pollPackages)
+
+    def _loadPackages(self, ) -> None:
+        try:
+            packages = core.pip_api.list_()
+            self.results.put((sorted(packages, key = lambda package: package["name"].casefold()), None))
+        except Exception as error:
+            self.results.put((None, error))
+
+    def _pollPackages(self, ) -> None:
+        self.poll_id = None
+        try:
+            packages, error = self.results.get_nowait()
+        except queue.Empty:
+            self.poll_id = self.after(50, self._pollPackages)
+            return
+        self.loading = False
+        self.load_failed = error is not None
+        self.refresh_button.disable(False)
+        if error is None:
+            self.packages = packages
+            self.selected_packages.intersection_update(canonicalize_name(package["name"]) for package in packages)
+        self._renderPackages()
+
 class Main(custom.containers.Tk):
     """
     主窗口。
@@ -245,6 +446,9 @@ class Main(custom.containers.Tk):
 
         self.link_canvas = LinkCanvas(self.base_canvas, data_manager)
         self.link_canvas.place(x = 0, y = ss(550), width = ss(350), height = ss(250))
+
+        self.list_canvas = ListCanvas(self.base_canvas, data_manager)
+        self.list_canvas.place(x = ss(350), y = 0, width = ss(350), height = ss(800))
 
         self.base_canvas.create_line(ss((350, 0, 350, 800)), width = 2, fill = custom.color.gray_500)
         self.base_canvas.create_line(ss((700, 0, 700, 800)), width = 2, fill = custom.color.gray_500)

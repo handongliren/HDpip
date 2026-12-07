@@ -61,6 +61,17 @@
         "copy_button": "Copy",
         "copy_pip_button": "Copy pip command",
         "useful_link": "Useful links",
-        "link_tip": "Double-click a link to open it"
+        "link_tip": "Double-click a link to open it",
+        "package_list": {
+            "title": "Packages",
+            "search": "Search",
+            "filters": ["All", "Selected", "Editable"],
+            "select_all": "Select all",
+            "loading": "Loading packages...",
+            "load_failed": "Loading failed. Refresh to retry.",
+            "empty": "No matching packages",
+            "summary": "{visible}/{total} packages · {selected} selected",
+            "headers": ["", "#", "Package", "Version"]
+        }
     }
 }

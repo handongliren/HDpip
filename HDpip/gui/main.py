@@ -296,8 +296,6 @@ class ListCanvas(custom.containers.Canvas):
         self.table.checkbox_column(0, check_function = self._onCheck)
         self.table.set_options(font = (maliang.core.configs.Font.family, -ss(17), "normal"), header_font = (maliang.core.configs.Font.family, -ss(17), "bold"))
         self.table.set_column_widths(ss([34, 38, 165, 90]))
-        for coordinates in ((1, 0, 1, 800), (349, 0, 349, 800), (0, 799, 350, 799), (0, 50, 350, 50), (10, 152, 340, 152), (0, 309, 350, 309)):
-            self.create_line(ss(coordinates), width = ss(2), fill = custom.color.gray_500)
         self.renderLanguage()
         self.refreshPackages()
 
@@ -508,9 +506,7 @@ class Main(custom.containers.Tk):
         self.list_canvas.place(x = ss(350), y = 0, width = ss(350), height = ss(800))
 
         for canvas, height in ((self.about_canvas, 150), (self.control_canvas, 240), (self.mirror_canvas, 160), (self.link_canvas, 250)):
-            canvas.create_line(ss((349, 0, 349, height)), width = ss(2), fill = custom.color.gray_500)
-        self.link_canvas.create_line(ss((0, 1, 350, 1)), width = ss(2), fill = custom.color.gray_500)
-        self.base_canvas.create_line(ss((700, 400, 1200, 400)), width = 2, fill = custom.color.gray_500)
+            canvas.create_line(ss((349, 0, 349, height)), width = 2, fill = custom.color.gray_500)
         self.renderLanguage()
 
 if __name__ == "__main__":
